@@ -11,7 +11,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="vendor/flatpickr/flatpickr.min.css" />
     <link rel="stylesheet" href="vendor/flatpickr/plugins/monthSelect/style.css" />
-    <link rel="stylesheet" href="styles.css?v=20261008-03" />
+    <link rel="stylesheet" href="styles.css?v=20261202-02" />
     <link rel="stylesheet" href="design-system.css?v=20261001-11" />
     <link rel="stylesheet" href="habits-redesign.css?v=20261110-03" />
     <link rel="stylesheet" href="credit-card-redesign.css?v=20261007-03" />
@@ -134,9 +134,14 @@
           <div>
             <p class="eyebrow" id="currentDateLabel">TODAY</p>
             <h2 id="pageTitle">Good morning, Navnit <span class="title-icon"><svg class="svg-icon"><use href="#icon-insights"></use></svg></span></h2>
-            <p class="subtitle">Here’s how your money is moving this month.</p>
+            <p class="subtitle" id="dashboardHeroSubtitle">Here’s how your money is moving this month.</p>
           </div>
           <div class="hero-actions">
+            <div class="dashboard-month-switch" id="dashboardMonthSwitch" role="group" aria-label="Expense dashboard month">
+              <button type="button" data-dashboard-month="current" aria-pressed="true">Current</button>
+              <button type="button" data-dashboard-month="previous" aria-pressed="false">Last</button>
+            </div>
+            <button class="secondary-button" id="stockTradesShortcut" type="button">Stock trades</button>
             <button class="secondary-button" type="button" data-page="creditCard">Credit Card</button>
             <button class="primary-button" id="heroAddButton"><span>＋</span> Add transaction</button>
           </div>
@@ -464,6 +469,6 @@
     <script src="js/pages/timeline.js?v=20261006-02"></script>
     <script src="js/pages/dashboard-forecast.js?v=20261021-03"></script>
     <script src="js/pages/insights-projection.js?v=20261021-02"></script>
-    <script src="app.js?v=20261112-01"></script>
+    <script src="app.js?v=20261202-03"></script>
   </body>
 </html>
