@@ -10,6 +10,7 @@ let stockTradeSeed = null;
 let editingTradingFlowId = null;
 let dashboardView = 'all';
 let dashboardMonthView = 'current';
+let dashboardBreakdownView = 'categories';
 let paceMonth = '';
 let paceChartOverlays = { previous:true, average:false };
 let currentUser = null;
@@ -541,8 +542,6 @@ function renderDashboard() {
   renderSummaryCards(t, previous, selectedMonth);
   $$('.summary-trend small').forEach(label => { label.textContent = isCurrent ? `vs ${comparisonLabel}` : `vs ${new Date(`${previousMonth}-01T00:00:00`).toLocaleDateString('en-IN', { month:'short', year:'numeric' })}`; });
   $('#categoryPanelKicker').textContent = isCurrent ? 'THIS MONTH' : 'LAST MONTH';
-  $('#categoryPanelTitle').textContent = 'Expense breakdown';
-  $('#categoryPanelSubtitle').textContent = `Where your real expenses went in ${monthLabel}.`;
   const trapsPanel = $('.spending-traps-panel');
   trapsPanel.hidden = !isCurrent;
   if (isCurrent) { renderDashboardForecast(); renderDashboardSpendingTraps(); renderUpcoming(); }
@@ -763,31 +762,56 @@ function dashboardTransactions(view = dashboardView, source = data.transactions)
 function renderCategories(view = dashboardView, month = currentMonthKey()) {
   const monthTransactions = dashboardMonthTransactions(month);
   const transactions = view === 'real' ? dashboardTransactions('real', monthTransactions) : monthTransactions.filter(t => t.type === 'expense');
-  const denominator = transactions.reduce((sum, t) => sum + t.amount, 0) || 1;
-  const totalsByCategory = transactions.reduce((acc, t) => { acc[t.category] = (acc[t.category] || 0) + t.amount; return acc; }, {});
-  const list = Object.entries(totalsByCategory).sort((a, b) => b[1] - a[1]);
-  const primary = list.slice(0, 6);
-  const other = list.slice(6).reduce((sum, [, value]) => sum + value, 0);
-  const rows = other ? [...primary, ['Others', other]] : primary;
-  const max = rows[0]?.[1] || 1;
+  const total = transactions.reduce((sum, item) => sum + Number(item.amount || 0), 0);
+  const reasonTotals = transactions.reduce((totals, item) => {
+    const key = transactionReasonLabels[item.expenseReason] ? item.expenseReason : 'unspecified';
+    totals[key] = (totals[key] || 0) + Number(item.amount || 0);
+    return totals;
+  }, {});
+  const reasonStyles = {
+    essential:['#7950f6','lock'], planned:['#6099f5','tag'], holiday:['#28b6d9','calendar'],
+    impulse:['#f56d98','shopping'], recurring:['#24c7a9','receipt'], emergency:['#ffad4d','bolt'],
+    gift:['#a67bea','heart'], other:['#9ca8be','tag'], unspecified:['#aab4c8','tag']
+  };
+  const reasonRows = Object.entries(reasonTotals).filter(([, value]) => value > 0).map(([key, value]) => ({ key, name:transactionReasonLabels[key] || 'Not specified', value, color:reasonStyles[key][0], icon:reasonStyles[key][1] })).sort((a, b) => b.value - a.value);
+  const byCategory = transactions.reduce((totals, item) => {
+    const name = item.category || 'Uncategorized';
+    totals[name] = (totals[name] || 0) + Number(item.amount || 0);
+    return totals;
+  }, {});
+  const categoryEntries = Object.entries(byCategory).filter(([, value]) => value > 0).sort((a, b) => b[1] - a[1]);
+  const primary = categoryEntries.slice(0, 6);
+  const other = categoryEntries.slice(6).reduce((sum, [, value]) => sum + value, 0);
   const palette = ['#8054ef','#f45f9d','#ff9d2e','#19bca6','#ef4778','#5590ed','#8795c5'];
   const icons = {'Food & Dining':'fork','Transport':'car','Shopping':'shopping','Bills & Utilities':'bolt','Entertainment':'film','Health':'heart'};
+  const categoryRows = (other ? [...primary, ['Others', other]] : primary).map(([name, value], index) => ({ name, value, color:palette[index % palette.length], icon:icons[name] || 'tag' }));
+  const rows = dashboardBreakdownView === 'reasons' ? reasonRows : categoryRows;
+  const max = rows[0]?.value || 1;
+  const monthLabel = new Date(`${month}-01T00:00:00`).toLocaleDateString('en-IN', { month:'long', year:'numeric' });
+  $('#categoryPanelTitle').textContent = dashboardBreakdownView === 'reasons' ? 'Reasons for spending' : 'Expense breakdown';
+  $('#categoryPanelSubtitle').textContent = dashboardBreakdownView === 'reasons' ? `Why you spent in ${monthLabel}; untagged expenses are shown separately.` : `Where your real expenses went in ${monthLabel}.`;
+  $$('#dashboardBreakdownSwitch button').forEach(button => {
+    const active = button.dataset.breakdownView === dashboardBreakdownView;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
+  });
+  const topReason = reasonRows.find(row => row.key !== 'unspecified');
+  const topReasonElement = $('#dashboardTopReason');
+  topReasonElement.hidden = !topReason || dashboardBreakdownView === 'reasons';
+  if (topReason) topReasonElement.innerHTML = `<span class="dashboard-top-reason-icon" style="--reason-color:${topReason.color}">${svgIcon(topReason.icon)}</span><span>Largest tagged reason <b>${esc(topReason.name)}</b></span><strong>${money(topReason.value)}</strong><em>${Math.round(topReason.value / total * 100)}%</em>`;
   if (!rows.length) {
     $('#categoryDonut').innerHTML = '<div class="home-category-donut empty"><div><strong>₹0</strong><small>No expenses</small></div></div>';
-    $('#categoryList').innerHTML = '<p class="subtitle">Add an expense to see categories.</p>';
+    $('#categoryList').innerHTML = '<p class="subtitle">Add an expense to see the breakdown.</p>';
     return;
   }
   let angle = 0;
-  const segments = rows.map(([, value], index) => {
+  const segments = rows.map(row => {
     const start = angle;
-    angle += value / denominator * 360;
-    return `${palette[index % palette.length]} ${start.toFixed(1)}deg ${angle.toFixed(1)}deg`;
+    angle += row.value / total * 360;
+    return `${row.color} ${start.toFixed(1)}deg ${angle.toFixed(1)}deg`;
   }).join(',');
-  $('#categoryDonut').innerHTML = `<div class="home-category-donut" style="background:conic-gradient(${segments})"><div><strong>${money(denominator)}</strong><small>Total expenses</small></div></div>`;
-  $('#categoryList').innerHTML = rows.map(([name, value], index) => {
-    const color = palette[index % palette.length];
-    return `<div class="home-category-item" style="--category-color:${color}"><i class="home-category-dot"></i><span class="category-icon">${svgIcon(icons[name] || 'tag')}</span><div class="home-category-copy"><b>${name}</b><span><i style="width:${Math.max(10, value / max * 100)}%"></i></span></div><strong>${money(value)}</strong><em>${Math.round(value / denominator * 100)}%</em></div>`;
-  }).join('');
+  $('#categoryDonut').innerHTML = `<div class="home-category-donut" style="background:conic-gradient(${segments})"><div><strong>${money(total)}</strong><small>Real expenses</small></div></div>`;
+  $('#categoryList').innerHTML = rows.map(row => `<div class="home-category-item" style="--category-color:${row.color}"><i class="home-category-dot"></i><span class="category-icon">${svgIcon(row.icon)}</span><div class="home-category-copy"><b>${esc(row.name)}</b><span><i style="width:${Math.max(10, row.value / max * 100)}%"></i></span></div><strong>${money(row.value)}</strong><em>${Math.round(row.value / total * 100)}%</em></div>`).join('');
 }
 
 function nextScheduleOccurrence(schedule, afterKey = today()) {
@@ -1628,6 +1652,13 @@ $('#dashboardMonthSwitch').addEventListener('click', event => {
   if (!button || dashboardMonthView === button.dataset.dashboardMonth) return;
   dashboardMonthView = button.dataset.dashboardMonth;
   renderDashboard();
+});
+$('#dashboardBreakdownSwitch').addEventListener('click', event => {
+  const button = event.target.closest('[data-breakdown-view]');
+  if (!button || dashboardBreakdownView === button.dataset.breakdownView) return;
+  dashboardBreakdownView = button.dataset.breakdownView;
+  const month = dashboardMonthView === 'previous' ? monthInputKey(addMonthsToDate(new Date(`${currentMonthKey()}-01T00:00:00`), -1)) : currentMonthKey();
+  renderCategories('real', month);
 });
 $('#stockTradesShortcut').addEventListener('click', () => { investmentTab = 'stocks'; navigate('investments'); });
 document.addEventListener('click', event => {
