@@ -9,6 +9,8 @@ let editingCreditCardId = null;
 let stockTradeSeed = null;
 let editingTradingFlowId = null;
 let dashboardView = 'all';
+let dashboardMonthView = 'current';
+let dashboardBreakdownView = 'categories';
 let paceMonth = '';
 let paceChartOverlays = { previous:true, average:false };
 let currentUser = null;
@@ -493,8 +495,8 @@ function summarySparkline(values, color, id) {
   return `<svg viewBox="0 0 ${width} ${height}" role="presentation"><defs><linearGradient id="${id}Fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${color}" stop-opacity=".22"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient></defs><path class="summary-spark-area" d="${area}" fill="url(#${id}Fill)"/><path class="summary-spark-line" d="${path}" style="--spark-color:${color}"/><circle class="summary-spark-point" cx="${points.at(-1).x.toFixed(1)}" cy="${points.at(-1).y.toFixed(1)}" r="3" style="--spark-color:${color}"/></svg>`;
 }
 
-function renderSummaryCards(current, previous) {
-  const currentStart = new Date(`${currentMonthKey()}-01T00:00:00`);
+function renderSummaryCards(current, previous, selectedMonth = currentMonthKey()) {
+  const currentStart = new Date(`${selectedMonth}-01T00:00:00`);
   const months = Array.from({ length:6 }, (_, index) => monthInputKey(addMonthsToDate(currentStart, index - 5)));
   const rows = [
     { value:'total', trend:'totalOutflowTrend', spark:'totalOutflowSparkline', current:current.total, previous:previous.total, color:'#ff6682' },
@@ -514,21 +516,55 @@ function renderSummaryCards(current, previous) {
 
 function renderDashboard() {
   $('#currentDateLabel').textContent = longDateLabel();
-  const t = totals();
+  const thisMonth = currentMonthKey();
+  const lastMonth = monthInputKey(addMonthsToDate(new Date(`${thisMonth}-01T00:00:00`), -1));
+  const selectedMonth = dashboardMonthView === 'previous' ? lastMonth : thisMonth;
+  const isCurrent = selectedMonth === thisMonth;
+  const monthLabel = new Date(`${selectedMonth}-01T00:00:00`).toLocaleDateString('en-IN', { month:'long', year:'numeric' });
+  $('#dashboardHeroSubtitle').textContent = isCurrent ? 'Here’s how your money is moving this month.' : `Your completed spending picture for ${monthLabel}.`;
+  $$('#dashboardMonthSwitch button').forEach(button => {
+    const active = button.dataset.dashboardMonth === dashboardMonthView;
+    const month = button.dataset.dashboardMonth === 'previous' ? lastMonth : thisMonth;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
+    button.title = new Date(`${month}-01T00:00:00`).toLocaleDateString('en-IN', { month:'long', year:'numeric' });
+  });
+  document.body.classList.toggle('dashboard-history-view', !isCurrent);
+  const t = monthTotals(selectedMonth);
   const todayDate = new Date();
   const elapsedDay = todayDate.getDate();
-  const previousMonth = monthInputKey(addMonthsToDate(new Date(`${currentMonthKey()}-01T00:00:00`), -1));
-  const previous = monthTotals(previousMonth, elapsedDay);
+  const previousMonth = monthInputKey(addMonthsToDate(new Date(`${selectedMonth}-01T00:00:00`), -1));
+  const previous = monthTotals(previousMonth, isCurrent ? elapsedDay : null);
   const [previousYear, previousMonthNumber] = previousMonth.split('-').map(Number);
-  const comparisonDay = Math.min(elapsedDay, new Date(previousYear, previousMonthNumber, 0).getDate());
+  const comparisonDay = isCurrent ? Math.min(elapsedDay, new Date(previousYear, previousMonthNumber, 0).getDate()) : new Date(previousYear, previousMonthNumber, 0).getDate();
   const comparisonLabel = new Date(previousYear, previousMonthNumber - 1, comparisonDay).toLocaleDateString('en-IN', { day:'numeric', month:'short' });
   $('#totalOutflow').textContent = money(t.total); $('#realExpenses').textContent = money(t.real); $('#loanTotal').textContent = money(t.loan); $('#investmentTotal').textContent = money(t.investment);
-  renderSummaryCards(t, previous);
-  $$('.summary-trend small').forEach(label => { label.textContent = `vs ${comparisonLabel}`; });
-  $('#categoryPanelKicker').textContent = 'THIS MONTH';
-  $('#categoryPanelTitle').textContent = 'Expense breakdown';
-  $('#categoryPanelSubtitle').textContent = 'Where your real expenses went this month.';
-  renderDashboardForecast(); renderCategories('real'); renderDashboardSpendingTraps(); renderUpcoming();
+  renderSummaryCards(t, previous, selectedMonth);
+  $$('.summary-trend small').forEach(label => { label.textContent = isCurrent ? `vs ${comparisonLabel}` : `vs ${new Date(`${previousMonth}-01T00:00:00`).toLocaleDateString('en-IN', { month:'short', year:'numeric' })}`; });
+  $('#categoryPanelKicker').textContent = isCurrent ? 'THIS MONTH' : 'LAST MONTH';
+  const trapsPanel = $('.spending-traps-panel');
+  trapsPanel.hidden = !isCurrent;
+  if (isCurrent) { renderDashboardForecast(); renderDashboardSpendingTraps(); renderUpcoming(); }
+  else renderDashboardHistory(selectedMonth, t);
+  renderCategories('real', selectedMonth);
+}
+
+function renderDashboardHistory(month, totals) {
+  const target = $('#dashboardForecast');
+  const label = new Date(`${month}-01T00:00:00`).toLocaleDateString('en-IN', { month:'long', year:'numeric' });
+  const [year, monthNumber] = month.split('-').map(Number);
+  const monthDays = new Date(year, monthNumber, 0).getDate();
+  const weeks = Array.from({ length:Math.ceil(monthDays / 7) }, (_, index) => {
+    const start = index * 7 + 1;
+    const end = Math.min(monthDays, start + 6);
+    const amount = (data.transactions || []).filter(item => item.type === 'expense' && item.includeInReal !== false && item.date >= `${month}-${String(start).padStart(2, '0')}` && item.date <= `${month}-${String(end).padStart(2, '0')}`).reduce((sum, item) => sum + Number(item.amount || 0), 0);
+    return { start, end, amount };
+  });
+  const maxWeek = Math.max(1, ...weeks.map(week => week.amount));
+  const budget = budgetForMonth(month);
+  const difference = totals.real - budget;
+  const usedPercent = budget > 0 ? Math.round(totals.real / budget * 100) : 0;
+  target.innerHTML = `<article class="panel dashboard-history-panel"><div class="panel-heading"><div><p class="panel-kicker">COMPLETED MONTH</p><h3>${label} at a glance</h3><p class="panel-caption">A complete view of last month, without current-month projections.</p></div><span class="dashboard-history-status ${difference > 0 ? 'over' : 'under'}">${budget ? `${money(Math.abs(difference))} ${difference > 0 ? 'over' : 'under'} budget` : 'No budget set'}</span></div><div class="dashboard-history-metrics"><div><small>Real expenses</small><strong>${money(totals.real)}</strong></div><div><small>Monthly target</small><strong>${money(budget)}</strong></div><div><small>Budget used</small><strong>${budget ? `${usedPercent}%` : '—'}</strong></div></div><div class="dashboard-history-track" role="img" aria-label="${money(totals.real)} spent of ${money(budget)} monthly target"><span style="width:${Math.min(100, Math.max(0, usedPercent))}%"></span></div><div class="dashboard-history-week-heading"><h4>Spending by week</h4><small>Real expenses recorded in each part of ${label}</small></div><div class="dashboard-history-weeks">${weeks.map(week => `<div class="dashboard-history-week"><strong>${money(week.amount)}</strong><span class="dashboard-history-bar"><i style="height:${week.amount ? Math.max(5, week.amount / maxWeek * 100) : 0}%"></i></span><small>${week.start}–${week.end} ${new Date(year, monthNumber - 1, 1).toLocaleDateString('en-IN', { month:'short' })}</small></div>`).join('')}</div></article>`;
 }
 
 function paceRealTransactions(month, throughDay = 31) {
@@ -714,8 +750,7 @@ function renderHomeVelocity() {
   });
 }
 
-function dashboardMonthTransactions() {
-  const month = currentMonthKey();
+function dashboardMonthTransactions(month = currentMonthKey()) {
   return data.transactions.filter(t => t.date?.startsWith(month));
 }
 
@@ -724,34 +759,59 @@ function dashboardTransactions(view = dashboardView, source = data.transactions)
   return source;
 }
 
-function renderCategories(view = dashboardView) {
-  const monthTransactions = dashboardMonthTransactions();
+function renderCategories(view = dashboardView, month = currentMonthKey()) {
+  const monthTransactions = dashboardMonthTransactions(month);
   const transactions = view === 'real' ? dashboardTransactions('real', monthTransactions) : monthTransactions.filter(t => t.type === 'expense');
-  const denominator = transactions.reduce((sum, t) => sum + t.amount, 0) || 1;
-  const totalsByCategory = transactions.reduce((acc, t) => { acc[t.category] = (acc[t.category] || 0) + t.amount; return acc; }, {});
-  const list = Object.entries(totalsByCategory).sort((a, b) => b[1] - a[1]);
-  const primary = list.slice(0, 6);
-  const other = list.slice(6).reduce((sum, [, value]) => sum + value, 0);
-  const rows = other ? [...primary, ['Others', other]] : primary;
-  const max = rows[0]?.[1] || 1;
+  const total = transactions.reduce((sum, item) => sum + Number(item.amount || 0), 0);
+  const reasonTotals = transactions.reduce((totals, item) => {
+    const key = transactionReasonLabels[item.expenseReason] ? item.expenseReason : 'unspecified';
+    totals[key] = (totals[key] || 0) + Number(item.amount || 0);
+    return totals;
+  }, {});
+  const reasonStyles = {
+    essential:['#7950f6','lock'], planned:['#6099f5','tag'], holiday:['#28b6d9','calendar'],
+    impulse:['#f56d98','shopping'], recurring:['#24c7a9','receipt'], emergency:['#ffad4d','bolt'],
+    gift:['#a67bea','heart'], other:['#9ca8be','tag'], unspecified:['#aab4c8','tag']
+  };
+  const reasonRows = Object.entries(reasonTotals).filter(([, value]) => value > 0).map(([key, value]) => ({ key, name:transactionReasonLabels[key] || 'Not specified', value, color:reasonStyles[key][0], icon:reasonStyles[key][1] })).sort((a, b) => b.value - a.value);
+  const byCategory = transactions.reduce((totals, item) => {
+    const name = item.category || 'Uncategorized';
+    totals[name] = (totals[name] || 0) + Number(item.amount || 0);
+    return totals;
+  }, {});
+  const categoryEntries = Object.entries(byCategory).filter(([, value]) => value > 0).sort((a, b) => b[1] - a[1]);
+  const primary = categoryEntries.slice(0, 6);
+  const other = categoryEntries.slice(6).reduce((sum, [, value]) => sum + value, 0);
   const palette = ['#8054ef','#f45f9d','#ff9d2e','#19bca6','#ef4778','#5590ed','#8795c5'];
   const icons = {'Food & Dining':'fork','Transport':'car','Shopping':'shopping','Bills & Utilities':'bolt','Entertainment':'film','Health':'heart'};
+  const categoryRows = (other ? [...primary, ['Others', other]] : primary).map(([name, value], index) => ({ name, value, color:palette[index % palette.length], icon:icons[name] || 'tag' }));
+  const rows = dashboardBreakdownView === 'reasons' ? reasonRows : categoryRows;
+  const max = rows[0]?.value || 1;
+  const monthLabel = new Date(`${month}-01T00:00:00`).toLocaleDateString('en-IN', { month:'long', year:'numeric' });
+  $('#categoryPanelTitle').textContent = dashboardBreakdownView === 'reasons' ? 'Reasons for spending' : 'Expense breakdown';
+  $('#categoryPanelSubtitle').textContent = dashboardBreakdownView === 'reasons' ? `Why you spent in ${monthLabel}; untagged expenses are shown separately.` : `Where your real expenses went in ${monthLabel}.`;
+  $$('#dashboardBreakdownSwitch button').forEach(button => {
+    const active = button.dataset.breakdownView === dashboardBreakdownView;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
+  });
+  const topReason = reasonRows.find(row => row.key !== 'unspecified');
+  const topReasonElement = $('#dashboardTopReason');
+  topReasonElement.hidden = !topReason || dashboardBreakdownView === 'reasons';
+  if (topReason) topReasonElement.innerHTML = `<span class="dashboard-top-reason-icon" style="--reason-color:${topReason.color}">${svgIcon(topReason.icon)}</span><span>Largest tagged reason <b>${esc(topReason.name)}</b></span><strong>${money(topReason.value)}</strong><em>${Math.round(topReason.value / total * 100)}%</em>`;
   if (!rows.length) {
     $('#categoryDonut').innerHTML = '<div class="home-category-donut empty"><div><strong>₹0</strong><small>No expenses</small></div></div>';
-    $('#categoryList').innerHTML = '<p class="subtitle">Add an expense to see categories.</p>';
+    $('#categoryList').innerHTML = '<p class="subtitle">Add an expense to see the breakdown.</p>';
     return;
   }
   let angle = 0;
-  const segments = rows.map(([, value], index) => {
+  const segments = rows.map(row => {
     const start = angle;
-    angle += value / denominator * 360;
-    return `${palette[index % palette.length]} ${start.toFixed(1)}deg ${angle.toFixed(1)}deg`;
+    angle += row.value / total * 360;
+    return `${row.color} ${start.toFixed(1)}deg ${angle.toFixed(1)}deg`;
   }).join(',');
-  $('#categoryDonut').innerHTML = `<div class="home-category-donut" style="background:conic-gradient(${segments})"><div><strong>${money(denominator)}</strong><small>Total expenses</small></div></div>`;
-  $('#categoryList').innerHTML = rows.map(([name, value], index) => {
-    const color = palette[index % palette.length];
-    return `<div class="home-category-item" style="--category-color:${color}"><i class="home-category-dot"></i><span class="category-icon">${svgIcon(icons[name] || 'tag')}</span><div class="home-category-copy"><b>${name}</b><span><i style="width:${Math.max(10, value / max * 100)}%"></i></span></div><strong>${money(value)}</strong><em>${Math.round(value / denominator * 100)}%</em></div>`;
-  }).join('');
+  $('#categoryDonut').innerHTML = `<div class="home-category-donut" style="background:conic-gradient(${segments})"><div><strong>${money(total)}</strong><small>Real expenses</small></div></div>`;
+  $('#categoryList').innerHTML = rows.map(row => `<div class="home-category-item" style="--category-color:${row.color}"><i class="home-category-dot"></i><span class="category-icon">${svgIcon(row.icon)}</span><div class="home-category-copy"><b>${esc(row.name)}</b><span><i style="width:${Math.max(10, row.value / max * 100)}%"></i></span></div><strong>${money(row.value)}</strong><em>${Math.round(row.value / total * 100)}%</em></div>`).join('');
 }
 
 function nextScheduleOccurrence(schedule, afterKey = today()) {
@@ -1037,7 +1097,7 @@ function navigate(page, updateUrl = true) {
     else if (window.location.pathname === '/admin') window.history.replaceState({ page:'profile' }, '', '/profile');
   }
   transactionOpenMultiFilter = '';
-  activePage = page; activeWorkspace = page === 'timeline' ? 'timeline' : ['habits','habitManage','habitCheckins'].includes(page) ? 'habits' : 'expense'; if (updateUrl) window.ExpensoRouter.push(page); document.body.classList.toggle('dashboard-mode', page === 'dashboard'); document.body.classList.toggle('habits-mode', activeWorkspace === 'habits'); document.body.classList.toggle('timeline-mode', activeWorkspace === 'timeline'); $$('.nav-item').forEach(item => item.classList.toggle('active', item.dataset.page === page)); $$('[data-workspace]').forEach(item => item.classList.toggle('active', item.dataset.workspace === activeWorkspace));
+  activePage = page; activeWorkspace = page === 'timeline' ? 'timeline' : ['habits','habitManage','habitCheckins'].includes(page) ? 'habits' : 'expense'; if (updateUrl) window.ExpensoRouter.push(page); document.body.classList.toggle('dashboard-mode', page === 'dashboard'); document.body.classList.toggle('dashboard-history-view', page === 'dashboard' && dashboardMonthView === 'previous'); document.body.classList.toggle('habits-mode', activeWorkspace === 'habits'); document.body.classList.toggle('timeline-mode', activeWorkspace === 'timeline'); $$('.nav-item').forEach(item => item.classList.toggle('active', item.dataset.page === page)); $$('[data-workspace]').forEach(item => item.classList.toggle('active', item.dataset.workspace === activeWorkspace));
   const dashboardSections = $$('.hero-row,.summary-grid,.dashboard-forecast-section,.view-switch-row,.content-grid,.bottom-grid'); const subPage = $('#subPageView');
   if (page === 'habits') { dashboardSections.forEach(section => section.hidden = true); subPage.hidden = false; subPage.innerHTML = renderHabitsPage(); initializeDatePickers(subPage); return; }
   if (page === 'habitManage') { dashboardSections.forEach(section => section.hidden = true); subPage.hidden = false; subPage.innerHTML = renderHabitManagePage(); initializeDatePickers(subPage); return; }
@@ -1587,6 +1647,33 @@ $('#transactionForm input[name="recurring"]').addEventListener('change', () => u
 $('#transactionForm select[name="frequency"]').addEventListener('change', () => updateDetailSections());
 $('#transactionForm select[name="paymentMode"]').addEventListener('change', updatePaymentSourceVisibility);
 $$('.type-tabs button').forEach(button => button.addEventListener('click', () => { setType(button.dataset.type); updateCategoryOptions(); })); $$('[data-workspace]').forEach(button => button.addEventListener('click', () => navigate(button.dataset.workspace === 'habits' ? 'habits' : button.dataset.workspace === 'timeline' ? 'timeline' : 'dashboard'))); $$('.nav-item,[data-page]').forEach(button => button.addEventListener('click', async event => { if (button.matches('a')) event.preventDefault(); navigate(button.dataset.page); if (button.dataset.page === 'dashboard') await refreshData(); })); $$('.segmented-control button').forEach(button => button.addEventListener('click', () => { dashboardView = button.dataset.view; $$('.segmented-control button').forEach(b => b.classList.remove('active')); button.classList.add('active'); renderDashboard(); }));
+$('#dashboardMonthSwitch').addEventListener('click', event => {
+  const button = event.target.closest('[data-dashboard-month]');
+  if (!button || dashboardMonthView === button.dataset.dashboardMonth) return;
+  dashboardMonthView = button.dataset.dashboardMonth;
+  renderDashboard();
+});
+$('#dashboardBreakdownSwitch').addEventListener('click', event => {
+  const button = event.target.closest('[data-breakdown-view]');
+  if (!button || dashboardBreakdownView === button.dataset.breakdownView) return;
+  dashboardBreakdownView = button.dataset.breakdownView;
+  const month = dashboardMonthView === 'previous' ? monthInputKey(addMonthsToDate(new Date(`${currentMonthKey()}-01T00:00:00`), -1)) : currentMonthKey();
+  renderCategories('real', month);
+});
+$('#stockTradesShortcut').addEventListener('click', () => { investmentTab = 'stocks'; navigate('investments'); });
+document.addEventListener('click', event => {
+  if (activePage !== 'dashboard') return;
+  const link = event.target.closest('.summary-grid [data-page],.category-panel [data-page]');
+  if (!link) return;
+  if (link.dataset.page === 'investments') return;
+  event.preventDefault();
+  event.stopPropagation();
+  const month = dashboardMonthView === 'previous' ? monthInputKey(addMonthsToDate(new Date(`${currentMonthKey()}-01T00:00:00`), -1)) : currentMonthKey();
+  const card = link.closest('.summary-card');
+  const type = card?.classList.contains('loan-card') ? 'loan' : card?.classList.contains('investment-card') ? 'investment' : card?.classList.contains('total-card') ? 'all' : 'expense';
+  transactionFilter = { mode:dashboardMonthView === 'current' ? 'thisMonth' : 'monthRange', fromMonth:month, toMonth:month, fromYear:currentYear(), toYear:currentYear(), type, category:[], spendGroup:[], payment:'all', search:'', sort:'dateDesc' };
+  navigate('transactions');
+}, true);
 $('#dashboardForecast').addEventListener('change', event => {
   if (event.target.id !== 'dashboardForecastRange') return;
   dashboardForecastHistoryMonths = Number(event.target.value) || 6;
